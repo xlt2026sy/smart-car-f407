@@ -1,0 +1,15 @@
+# CLion
+.idea/
+cmake-build-debug/
+cmake-build-release/
+*.iml
+# 编译输出
+build/
+*.elf
+*.hex
+*.bin
+*.o
+*.map
+# 临时文件
+*.log
+*.tmp

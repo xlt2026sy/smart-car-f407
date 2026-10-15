@@ -1,0 +1,19 @@
+#ifndef __ESP32_CAM_H
+#define __ESP32_CAM_H
+
+#include <stdint.h>
+
+struct disease_result {
+    int  class_id;
+    int  confidence;
+    char label[32];
+};
+
+#define ESP_TIMEOUT  (-2)   /* 拍照响应超时 */
+
+int  esp32_cam_init(void);
+void esp32_cam_deinit(void);
+int  esp32_cam_capture(struct disease_result *result, int32_t timeout_ms);
+int  esp32_cam_is_ready(void);
+
+#endif /* __ESP32_CAM_H */
