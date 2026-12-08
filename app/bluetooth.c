@@ -3,6 +3,7 @@
 #include "board.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "queue.h"
 #include "uart.h"
 #include "adc.h"
 #include "motor.h"
@@ -11,6 +12,7 @@
 #include "ds3231.h"
 #include "disease_inspect.h"
 #include "one_wire.h"
+#include "auto_nav.h"
 #include <string.h>
 
 #define BT_ADC_CH       ADC_CHANNEL_6   /* PA6 电池电压 */
@@ -19,15 +21,20 @@
 
 static uart_line_t bt_line;
 
+/* SENSOR 命令的"立即补报"请求标志: bt_cmd 任务置位, bt_sensor 任务消费 */
+static volatile uint8_t g_report_req = 0;
+
 /* ==================== 初始化 ==================== */
 int bt_init(void)
 {
-    if (bt_line.sem != NULL) return OK;
+    if (bt_line.queue != NULL) return OK;
 
     if (uart_line_init(&bt_line, &huart3) != 0) {
         LOG_E("bluetooth uart line init failed");
         return ERROR;
     }
+
+    g_report_req = 0;
 
     printf("[BT] Bluetooth ready on uart3 (9600)\r\n");
     LOG_I("Bluetooth ready on uart3 (9600)");
@@ -77,6 +84,11 @@ static int battery_read_cV(void)
 }
 
 /* ==================== 命令解析 ==================== */
+/*
+ * 注意: 本函数在 task_bt_cmd 上下文执行, 任何分支都不得阻塞。
+ * 重活(拍照扫描)投递到 g_q_inspect 由 task_inspect 完成;
+ * 传感器上报交给 task_bt_sensor 完成。
+ */
 static void bt_process_cmd(const char *cmd)
 {
     if (strncmp(cmd, "FWD", 3) == 0) {
@@ -100,15 +112,18 @@ static void bt_process_cmd(const char *cmd)
         bt_send_string("$A,STOP,OK\n");
         LOG_I("BT cmd: stop");
     } else if (strncmp(cmd, "SHOT", 4) == 0) {
-        disease_inspect_scan();
-        int cls = disease_get_class();
-        int cnf = disease_get_confidence();
-        const char *names[] = {"HEALTHY", "SPOT", "BLIGHT", "VIRUS"};
-        const char *label = (cls >= 0 && cls <= 3) ? names[cls] : "?";
-        disease_record_save(0, cls, cnf, label);  /* 0 = 手动触发 */
-        bt_notify_disease(0, cls, cnf, label);
+        /* 只投递请求, 不在这里做 10 秒级的拍照扫描 */
+        inspect_job_t job;
+        job.cross_num = 0;   /* 0 = 手动触发 */
+        if (xQueueSend(g_q_inspect, &job, 0) == pdPASS) {
+            LOG_I("BT cmd: shot queued");
+        } else {
+            LOG_W("BT cmd: inspect queue full, shot dropped");
+        }
     } else if (strncmp(cmd, "SENSOR", 6) == 0) {
-        bt_notify_sensor();
+        /* 只置请求标志, $S 由 task_bt_sensor 下一轮立即发出 */
+        bt_request_sensor_report();
+        LOG_I("BT cmd: sensor report requested");
     } else {
         bt_send_string("$A,?,NAK\n");
         LOG_W("BT unknown cmd: %s", cmd);
@@ -117,7 +132,8 @@ static void bt_process_cmd(const char *cmd)
 
 /* ==================== 数据通知 ==================== */
 
-/* 发送传感器数据: $S,温度x10,湿度%,电压cV,下雨\n */
+/* 发送传感器数据: $S,温度x10,湿度%,电压cV,下雨
+ */
 void bt_notify_sensor(void)
 {
     char buf[64];
@@ -133,7 +149,8 @@ void bt_notify_sensor(void)
     bt_send_string(buf);
 }
 
-/* 发送病害结果: $D,路口号,类别ID,置信度%,标签\n */
+/* 发送病害结果: $D,路口号,类别ID,置信度%,标签
+ */
 void bt_notify_disease(int cross_num, int class_id, int confidence, const char *label)
 {
     char buf[64];
@@ -144,44 +161,40 @@ void bt_notify_disease(int cross_num, int class_id, int confidence, const char *
 
 /* ==================== 任务 ==================== */
 
-/* 传感器定期上报 (每 1 秒) */
-static void bt_sensor_task(void *parameter)
+/* 请求 bt_sensor 下一轮立刻补报一次 (任意任务上下文可调用, 无阻塞) */
+void bt_request_sensor_report(void)
 {
-    (void)parameter;
+    g_report_req = 1;
+}
+
+/* 传感器定期上报 (每 1 秒); 收到 SENSOR 请求时提前醒来立即上报 */
+void task_bt_sensor(void *arg)
+{
+    int i;
+    (void)arg;
     vTaskDelay(pdMS_TO_TICKS(2000));   /* 等传感器初始化 */
 
     for (;;) {
         bt_notify_sensor();
-        vTaskDelay(pdMS_TO_TICKS(1000));
+
+        /* 1s 周期切成 10 个 100ms 片, 便于响应 bt_request_sensor_report() */
+        for (i = 0; i < 10; i++) {
+            if (g_report_req != 0) break;
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        g_report_req = 0;
     }
 }
 
 /* 命令接收处理任务 */
-static void bt_cmd_task(void *parameter)
+void task_bt_cmd(void *arg)
 {
-    (void)parameter;
+    char line[UART_LINE_BUF_SIZE];
+    (void)arg;
 
     for (;;) {
-        if (xSemaphoreTake(bt_line.sem, portMAX_DELAY) == pdTRUE) {
-            bt_process_cmd(uart_line_get(&bt_line));
+        if (uart_recv_line(&bt_line, line, sizeof(line), portMAX_DELAY) == 0) {
+            bt_process_cmd(line);
         }
     }
-}
-
-/* 蓝牙总启动 */
-int bt_start(void)
-{
-    static int started = 0;
-    if (started) return OK;
-    started = 1;
-
-    if (bt_init() != OK) return ERROR;
-
-    if (xTaskCreate(bt_sensor_task, "bt_sensor", 512, NULL, 2, NULL) != pdPASS)
-        return ERROR;
-    if (xTaskCreate(bt_cmd_task, "bt_cmd", 512, NULL, 3, NULL) != pdPASS)
-        return ERROR;
-
-    LOG_I("Bluetooth started");
-    return OK;
 }

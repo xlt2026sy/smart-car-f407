@@ -1,7 +1,7 @@
 #include "i2c.h"
 #define DBG_TAG "i2c"
 #include "board.h"
-
+#include "stm32f4xx_hal_i2c.h"
 static I2C_HandleTypeDef hi2c1;
 static int i2c_inited = 0;
 

@@ -2,7 +2,6 @@
 #define DBG_TAG "disease"
 #include "board.h"
 #include "FreeRTOS.h"
-#include "task.h"
 #include "semphr.h"
 #include "esp32_cam.h"
 #include <string.h>
@@ -11,7 +10,6 @@
 
 static int g_class      = -1;
 static int g_confidence = 0;
-static int g_running    = 0;
 
 /* 巡检记录数组 */
 struct inspect_record g_inspect_records[MAX_INSPECT_RECORDS];
@@ -97,24 +95,4 @@ int disease_record_count(void)
     n = g_inspect_record_count;
     xSemaphoreGive(g_records_mutex);
     return n;
-}
-
-/* ---- 定期巡检任务 (由 disease_inspect_start 启动, 每 30s) ---- */
-static void disease_task_entry(void *parameter)
-{
-    (void)parameter;
-    disease_inspect_init();
-    while (g_running) {
-        disease_inspect_scan();
-        vTaskDelay(pdMS_TO_TICKS(30000));
-    }
-}
-
-void disease_inspect_start(void)
-{
-    if (g_running) return;
-    g_running = 1;
-
-    if (xTaskCreate(disease_task_entry, "disease", 512, NULL, 2, NULL) != pdPASS)
-        g_running = 0;
 }

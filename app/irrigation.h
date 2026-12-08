@@ -8,11 +8,11 @@
 #define IRRIGATION_THRESHOLD      30    /* 土壤湿度 < 30% 自动浇水 */
 #define IRRIGATION_PUMP_TIME      3000  /* 水泵运行 3 秒 */
 #define IRRIGATION_COOLDOWN       10000 /* 两次浇水最小间隔 10 秒 */
-#define IRRIGATION_CHECK_INTERVAL 2000  /* 每 2 秒检测一次 */
+#define IRRIGATION_CHECK_INTERVAL 1000  /* 状态机一轮周期 1 秒, 由 housekeeping 任务驱动 irrigation_step() */
 #define IRRIGATION_DAILY_LIMIT    5     /* 每日最大浇水次数 */
 
-int  irrigation_init(void);
-void irrigation_start(void);
+int  irrigation_init(void);         /* 只做初始化, 不创建任务 */
+void irrigation_step(void);         /* 执行一轮状态机, 内部不阻塞 */
 void irrigation_stop(void);
 void irrigation_pump_on(void);
 void irrigation_pump_off(void);

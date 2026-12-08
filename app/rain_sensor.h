@@ -2,6 +2,7 @@
 #define __RAIN_SENSOR_H
 
 #include "stm32f4xx_hal.h"
+#include "stm32f4xx_hal_adc.h"
 
 #define RAIN_ADC_CH         ADC_CHANNEL_1   /* PA1 */
 

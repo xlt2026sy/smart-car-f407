@@ -1,0 +1,10 @@
+# 二进制资料：禁止行尾转换
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.docx binary
+*.xlsx binary
+
+# 文本文件统一 LF 入库
+* text=auto

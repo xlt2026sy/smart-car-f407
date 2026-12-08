@@ -44,6 +44,8 @@ static int parse_response(const char *buf, struct disease_result *result)
 
 int esp32_cam_init(void)
 {
+    char buf[UART_LINE_BUF_SIZE];
+
     if (esp_ready) return OK;
 
     if (uart_line_init(&esp_line, &huart2) != 0)
@@ -54,18 +56,16 @@ int esp32_cam_init(void)
 
     /* 等 ESP32 启动完成（摄像头初始化约 2s），丢弃启动输出 */
     vTaskDelay(pdMS_TO_TICKS(3000));
-    esp_line.len = 0;
-    memset(esp_line.line, 0, sizeof(esp_line.line));
-    while (xSemaphoreTake(esp_line.sem, 0) == pdTRUE);
+    uart_line_flush(&esp_line);
 
     /* Ping 验证 ESP32 在线 */
     uart_send_str(&huart2, "P\n");
-    if (xSemaphoreTake(esp_line.sem, pdMS_TO_TICKS(2000)) == pdTRUE)
+    if (uart_recv_line(&esp_line, buf, sizeof(buf), 2000) == 0)
     {
-        printf("[esp32 init] %s\r\n", uart_line_get(&esp_line));
+        printf("[esp32 init] %s\r\n", buf);
     }
-    /* 丢弃迟到的响应，避免残留信号量影响后续 capture */
-    while (xSemaphoreTake(esp_line.sem, 0) == pdTRUE);
+    /* 丢弃迟到的响应，避免残留行影响后续 capture */
+    uart_line_flush(&esp_line);
 
     esp_ready = 1;
     LOG_I("ESP32-CAM init success on uart2");
@@ -84,17 +84,16 @@ int esp32_cam_is_ready(void)
 
 int esp32_cam_capture(struct disease_result *result, int32_t timeout_ms)
 {
+    char buf[UART_LINE_BUF_SIZE];
+
     if (!esp_ready || result == NULL)
     {
         LOG_E("ESP32-CAM not ready");
         return ERROR;
     }
 
-    esp_line.len = 0;
-    memset(esp_line.line, 0, sizeof(esp_line.line));
-
-    /* 丢弃残留信号量（如 init 阶段迟到的 PONG） */
-    while (xSemaphoreTake(esp_line.sem, 0) == pdTRUE);
+    /* 丢弃残留行（如 init 阶段迟到的 PONG） */
+    uart_line_flush(&esp_line);
 
     if (uart_send_str(&huart2, "C\n") != 0)
     {
@@ -102,12 +101,12 @@ int esp32_cam_capture(struct disease_result *result, int32_t timeout_ms)
         return ERROR;
     }
 
-    if (xSemaphoreTake(esp_line.sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE)
+    if (uart_recv_line(&esp_line, buf, sizeof(buf), timeout_ms) != 0)
     {
         LOG_E("ESP32-CAM response timeout");
         return ESP_TIMEOUT;
     }
 
-    printf("[esp32 raw] %s\r\n", uart_line_get(&esp_line));
-    return parse_response(uart_line_get(&esp_line), result);
+    printf("[esp32 raw] %s\r\n", buf);
+    return parse_response(buf, result);
 }

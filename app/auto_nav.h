@@ -1,6 +1,10 @@
 #ifndef __AUTO_NAV_H
 #define __AUTO_NAV_H
 
+#include <stdint.h>
+#include "FreeRTOS.h"
+#include "queue.h"
+
 /* ---- 线色配置 ---- */
 /* 传感器低电平有效(LM393开漏+上拉, 白线=0黑底=1), XOR取反后白线=1黑底=0 */
 #define NAV_LINE_BLACK        1
@@ -24,9 +28,18 @@
 
 #define NAV_ESCAPE_SPEED      40   /* 逃离速度 */
 
+/* ---- 扫描避障分段时长 (跨轮相位机, 每段单独计时, 单轮不阻塞) ---- */
+#define NAV_AVOID_BRAKE_MS    100  /* 起步/到位刹停时间 (ms) */
+#define NAV_SCAN_SETTLE_MS    60   /* 每步转完停稳时间 (ms) */
+#define NAV_SCAN_EXTRA_MS     40   /* 同方向补测间隔 (ms) */
+#define NAV_SCAN_EXTRA_TIMES  2    /* 每方向补测次数 */
+#define NAV_ESCAPE_MAX_ROUNDS 300  /* 逃离时最多搜索轮数 (300轮*15ms ≈ 4.5s) */
+
 /* ---- 十字路口参数 ---- */
 #define NAV_CROSS_DEBOUNCE    3    /* 连续检测 N 次才确认为十字 */
 #define NAV_CROSS_PASS_MS     500  /* 通过十字后持续直行时间 (ms) */
+#define NAV_CROSS_MAX_ROUNDS  20   /* 疑似十字最多观察 20 轮(300ms), 仍不确认则放弃 */
+#define NAV_INSPECT_WAIT_MAX_ROUNDS 800 /* 巡检点停车最多等 800 轮(12s), 超时强制起步 */
 #define NAV_MAX_INSPECT_PTS   8    /* 最大巡检点数量 */
 
 /* ---- 巡检点定义 ---- */
@@ -34,6 +47,17 @@
 extern int g_inspect_points[NAV_MAX_INSPECT_PTS];
 extern int g_inspect_point_count;
 
-void auto_nav_thread_entry(void *parameter);
+/* ---- nav → inspect 巡检作业队列 ---- */
+/* 队列由 app_main.c 定义并创建(深度 4), auto_nav.c 只读该句柄 */
+typedef struct {
+    uint8_t cross_num;   /* 路口编号 (1 起) */
+} inspect_job_t;
+
+extern QueueHandle_t g_q_inspect;
+
+/* ---- 任务入口 ---- */
+void task_nav(void *arg);       /* 15ms 硬节拍: 循迹 + 避障 + 十字判定 */
+void task_inspect(void *arg);   /* 队列驱动的巡检执行体 (可长时间阻塞) */
+void auto_nav_thread_entry(void *parameter);  /* 兼容旧名, 等价于 task_nav */
 
 #endif /* __AUTO_NAV_H */

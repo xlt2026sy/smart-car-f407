@@ -60,4 +60,13 @@ void servo_set_angle(int angle)
      *               angle=90  -> ?us */
     /* TODO 3: __HAL_TIM_SetCompare(&htim3, TIM_CHANNEL_4, pulse);
      *         注意: 这里不要再 HAL_TIM_PWM_Start —— 舵机要常开 */
+    if (angle > 180) {
+        angle =180;
+    }
+    if (angle < 0) {
+        angle = 0;
+    }
+    uint32_t pulse = SERVO_MIN_US + angle * (SERVO_MAX_US - SERVO_MIN_US) / 180;
+    __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_4, pulse);
 }
+

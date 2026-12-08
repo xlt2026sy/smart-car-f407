@@ -17,7 +17,7 @@ enum irri_state {
 static enum irri_state g_state = STATE_IDLE;
 static TickType_t g_state_enter = 0;
 static int g_pump_running = 0;
-static int g_thread_running = 0;
+static int g_enabled = 0;       /* 自动灌溉使能: init 置 1, stop 清 0 */
 static int g_daily_count = 0;
 static TickType_t g_last_reset_tick = 0;
 static int g_rain_cached = 0;
@@ -46,6 +46,16 @@ int irrigation_init(void)
 #endif
 
     soil_moisture_init();
+
+    /* 状态机初值: 只在这里做一次, 之后由 irrigation_step() 每 1s 推进 */
+    g_rain_vote = rain_is_detected() ? 1 : 0;   /* 启动时投第一票 */
+    g_rain_cached = 0;
+    g_state = STATE_IDLE;
+    g_state_enter = xTaskGetTickCount();
+    g_daily_count = 0;
+    g_last_reset_tick = xTaskGetTickCount();
+    g_enabled = 1;
+
     LOG_I("Irrigation init OK, relay=PE2, soil=PA0");
     return OK;
 }
@@ -75,108 +85,85 @@ int irrigation_pump_is_running(void)
     return g_pump_running;
 }
 
-static void irrigation_thread_entry(void *parameter)
+/*
+ * 执行一轮灌溉状态机。
+ * 由 housekeeping 任务每 IRRIGATION_CHECK_INTERVAL(1s) 调用一次,
+ * 内部不得出现 vTaskDelay / xQueueReceive 等任何阻塞调用,
+ * 周期完全由调用者决定。
+ */
+void irrigation_step(void)
 {
     int moisture;
-    (void)parameter;
 
-    irrigation_init();
+    if (!g_enabled) return;
 
-    /* 启动时投第一票，后续每轮累计，连续 3 票才确认下雨 */
-    g_rain_vote = rain_is_detected() ? 1 : 0;
-    g_rain_cached = 0;
+    moisture = soil_moisture_read();
 
-    g_state = STATE_IDLE;
-    g_state_enter = xTaskGetTickCount();
-    g_daily_count = 0;
-    g_last_reset_tick = xTaskGetTickCount();
+    if ((xTaskGetTickCount() - g_last_reset_tick) >=
+        pdMS_TO_TICKS(24 * 60 * 60 * 1000)) {
+        g_daily_count = 0;
+        g_last_reset_tick = xTaskGetTickCount();
+        LOG_I("Daily irrigation count reset");
+    }
 
-    while (g_thread_running) {
-        moisture = soil_moisture_read();
+    switch (g_state) {
 
-        if ((xTaskGetTickCount() - g_last_reset_tick) >=
-            pdMS_TO_TICKS(24 * 60 * 60 * 1000)) {
-            g_daily_count = 0;
-            g_last_reset_tick = xTaskGetTickCount();
-            LOG_I("Daily irrigation count reset");
+    case STATE_IDLE: {
+        int threshold = IRRIGATION_THRESHOLD;
+        LOG_I("irrigation: moisture=%d%% threshold=%d%%", moisture, threshold);
+
+        /* 每轮投票：连续 N 次下雨才确认 (防误判) */
+        if (rain_is_detected()) {
+            g_rain_vote++;
+            if (g_rain_vote >= RAIN_VOTE_NEED) {
+                g_rain_cached = 1;
+            }
+            LOG_I("Rain vote %d/%d", g_rain_vote, RAIN_VOTE_NEED);
+        } else {
+            g_rain_vote = 0;
+            g_rain_cached = 0;
         }
 
-        switch (g_state) {
+        if (g_rain_cached) {
+            break;
+        }
 
-        case STATE_IDLE: {
-            int threshold = IRRIGATION_THRESHOLD;
-            LOG_I("irrigation: moisture=%d%% threshold=%d%%", moisture, threshold);
-
-            /* 每轮投票：连续 N 次下雨才确认 (防误判) */
-            if (rain_is_detected()) {
-                g_rain_vote++;
-                if (g_rain_vote >= RAIN_VOTE_NEED) {
-                    g_rain_cached = 1;
-                }
-                LOG_I("Rain vote %d/%d", g_rain_vote, RAIN_VOTE_NEED);
-            } else {
-                g_rain_vote = 0;
-                g_rain_cached = 0;
-            }
-
-            if (g_rain_cached) {
+        if (moisture >= 0 && moisture < threshold) {
+            if (g_daily_count >= IRRIGATION_DAILY_LIMIT) {
+                LOG_W("Daily limit reached (%d/%d), skip irrigation", g_daily_count, IRRIGATION_DAILY_LIMIT);
                 break;
             }
-
-            if (moisture >= 0 && moisture < threshold) {
-                if (g_daily_count >= IRRIGATION_DAILY_LIMIT) {
-                    LOG_W("Daily limit reached (%d/%d), skip irrigation", g_daily_count, IRRIGATION_DAILY_LIMIT);
-                    break;
-                }
-                LOG_I("Soil dry (%d%%), starting pump (%d/%d today)", moisture, g_daily_count + 1, IRRIGATION_DAILY_LIMIT);
-                irrigation_pump_on();
-                g_daily_count++;
-                g_state = STATE_PUMPING;
-                g_state_enter = xTaskGetTickCount();
-            }
-            }
-            break;
-
-        case STATE_PUMPING:
-            if ((xTaskGetTickCount() - g_state_enter) >=
-                pdMS_TO_TICKS(IRRIGATION_PUMP_TIME)) {
-                irrigation_pump_off();
-                LOG_I("Pump off, cooldown %dms", IRRIGATION_COOLDOWN);
-                g_state = STATE_COOLDOWN;
-                g_state_enter = xTaskGetTickCount();
-            }
-            break;
-
-        case STATE_COOLDOWN:
-            if ((xTaskGetTickCount() - g_state_enter) >=
-                pdMS_TO_TICKS(IRRIGATION_COOLDOWN)) {
-                g_state = STATE_IDLE;
-            }
-            break;
+            LOG_I("Soil dry (%d%%), starting pump (%d/%d today)", moisture, g_daily_count + 1, IRRIGATION_DAILY_LIMIT);
+            irrigation_pump_on();
+            g_daily_count++;
+            g_state = STATE_PUMPING;
+            g_state_enter = xTaskGetTickCount();
         }
+        }
+        break;
 
-        vTaskDelay(pdMS_TO_TICKS(IRRIGATION_CHECK_INTERVAL));
+    case STATE_PUMPING:
+        if ((xTaskGetTickCount() - g_state_enter) >=
+            pdMS_TO_TICKS(IRRIGATION_PUMP_TIME)) {
+            irrigation_pump_off();
+            LOG_I("Pump off, cooldown %dms", IRRIGATION_COOLDOWN);
+            g_state = STATE_COOLDOWN;
+            g_state_enter = xTaskGetTickCount();
+        }
+        break;
+
+    case STATE_COOLDOWN:
+        if ((xTaskGetTickCount() - g_state_enter) >=
+            pdMS_TO_TICKS(IRRIGATION_COOLDOWN)) {
+            g_state = STATE_IDLE;
+        }
+        break;
     }
-
-    irrigation_pump_off();
-}
-
-void irrigation_start(void)
-{
-    if (g_thread_running) return;
-
-    g_thread_running = 1;
-    if (xTaskCreate(irrigation_thread_entry, "irrigation", 512, NULL, 1, NULL) != pdPASS) {
-        g_thread_running = 0;
-        LOG_E("Failed to create irrigation thread");
-        return;
-    }
-    LOG_I("Auto irrigation started");
 }
 
 void irrigation_stop(void)
 {
-    g_thread_running = 0;
+    g_enabled = 0;
     irrigation_pump_off();
     g_state = STATE_IDLE;
     LOG_I("Auto irrigation stopped");

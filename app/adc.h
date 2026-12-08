@@ -2,6 +2,7 @@
 #define __ADC_H
 
 #include "stm32f4xx_hal.h"
+#include "stm32f4xx_hal_adc.h"
 #include <stdint.h>
 
 int      adc_init(void);

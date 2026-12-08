@@ -1,15 +1,27 @@
-# CLion
+# ---- IDE ----
 .idea/
-cmake-build-debug/
-cmake-build-release/
+cmake-build-*/
 *.iml
-# 编译输出
+
+# ---- 构建产物 ----
 build/
+Debug/
+Release/
+*.o
+*.a
 *.elf
 *.hex
 *.bin
-*.o
 *.map
-# 临时文件
+*.su
+compile_commands.json
+
+# ---- 日志与临时文件 ----
 *.log
 *.tmp
+*.swp
+__pycache__/
+.DS_Store
+
+# ---- 本机工具探测文件 ----
+.dsh-*.txt

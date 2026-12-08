@@ -1,7 +1,7 @@
 #include "adc.h"
 #define DBG_TAG "adc"
 #include "board.h"
-
+#include "stm32f4xx_hal_adc.h"
 static ADC_HandleTypeDef hadc1;
 static int adc_inited = 0;
 

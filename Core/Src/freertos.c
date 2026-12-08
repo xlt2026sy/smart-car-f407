@@ -102,7 +102,10 @@ void MX_FREERTOS_Init(void) {
 
   /* Create the thread(s) */
   /* definition and creation of defaultTask */
-  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 128);
+  /* 栈 128 -> 256 word: StartDefaultTask 里要跑 app_start(), 里面有 LOG_I/LOG_E 的
+   * printf 格式化(栈上 snprintf 缓冲) 和 xTaskCreate 调用, 128 word 余量太紧;
+   * 该任务在 app_start() 返回后立即 vTaskDelete(NULL), 不会长期占用内存。 */
+  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 256);
   defaultTaskHandle = osThreadCreate(osThread(defaultTask), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */
@@ -121,14 +124,13 @@ void MX_FREERTOS_Init(void) {
 void StartDefaultTask(void const * argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
-  /* 系统启动入口: 在此创建各应用任务 */
+  /* 系统启动入口: 各应用任务都在 app_start() 里集中创建 */
   app_start();
 
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
-  }
+  /* app_start() 返回后本任务使命结束: 自删, 让出 256 word 栈和优先级 3 这一档.
+   * 保留默认任务的 for(;;) 会白占栈, 并在同优先级上做无意义的空转。 */
+  vTaskDelete(NULL);
+
   /* USER CODE END StartDefaultTask */
 }
 
